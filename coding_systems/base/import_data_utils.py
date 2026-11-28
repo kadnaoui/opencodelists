@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management import call_command
-from django.db import transaction
+from django.db import connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 from tqdm import tqdm
@@ -70,10 +70,9 @@ class CodingSystemImporter:
         except Exception:
             # if anything went wrong during the setup, ensure that any paths have been reset
             if self.backup_path is not None:
-                shutil.copy(self.backup_path, self.new_db_path)
-                self.backup_path.unlink()
-            elif self.new_db_path is not None and self.new_db_path.exists():
-                self.new_db_path.unlink()
+                self._restore_backup()
+            elif self.new_db_path is not None:
+                self._remove_new_db()
             raise
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
@@ -84,12 +83,11 @@ class CodingSystemImporter:
                 # existing one).  Revert the database to the backup, and leave the CodingSystemRelease
                 # in place.  Timestamps and refs have not been updated yet, so the CodingSystemRelease
                 # represents the state of the previous import.
-                shutil.copy(self.backup_path, self.new_db_path)
-                self.backup_path.unlink()
+                self._restore_backup()
             else:
                 # if there was no existing db, remove the failed new db file and delete the CodingSystemRelease
                 self.cs_release.delete()
-                self.new_db_path.unlink()
+                self._remove_new_db()
             # raise the exception
             return False
         # Finally, if all went well, update the coding system release fields
@@ -107,6 +105,39 @@ class CodingSystemImporter:
             update_codelist_version_compatibility(
                 self.coding_system, self.cs_release.database_alias
             )
+
+    def _close_new_db_connection(self):
+        # Close the release database's connection, so that SQLite is no longer
+        # using its -wal and -shm files when they are removed
+        if self.cs_release is None:
+            return
+        alias = self.cs_release.database_alias
+        if alias in connections.databases:
+            connections[alias].close()
+
+    def _new_db_sidecar_paths(self):
+        # The write-ahead log and shared-memory files that SQLite keeps beside the
+        # database in WAL mode
+        return [
+            self.new_db_path.with_name(self.new_db_path.name + suffix)
+            for suffix in ("-wal", "-shm")
+        ]
+
+    def _remove_new_db(self):
+        """Remove the new database file and its -wal and -shm files"""
+        self._close_new_db_connection()
+        for path in [self.new_db_path, *self._new_db_sidecar_paths()]:
+            path.unlink(missing_ok=True)
+
+    def _restore_backup(self):
+        """Replace the new database with the backup of the previous one"""
+        self._close_new_db_connection()
+        # a -wal file left by the failed import would otherwise be applied to the
+        # restored database when it is next opened
+        for path in self._new_db_sidecar_paths():
+            path.unlink(missing_ok=True)
+        shutil.copy(self.backup_path, self.new_db_path)
+        self.backup_path.unlink()
 
     @transaction.atomic
     def setup_new_import_database(self):

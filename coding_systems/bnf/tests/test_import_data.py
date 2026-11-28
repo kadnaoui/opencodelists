@@ -456,3 +456,27 @@ class TestImportMigrationError(BNFDynamicDatabaseTestCaseWithTmpPath):
         assert CodingSystemRelease.objects.count() == cs_release_count
         # New db path has been removed.
         assert not self.expected_db_path.exists()
+
+
+class TestImportErrorRemovesSqliteFiles(BNFDynamicDatabaseTestCaseWithTmpPath):
+    db_aliases = [
+        "bnf_release-wal_20221001",
+    ]
+    coding_system_subpath_name = "bnf"
+
+    @pytest.mark.usefixtures("setup_coding_systems")
+    def test_import_error_leaves_no_sqlite_files(self):
+        # A failed import removes the new database along with its -wal and -shm
+        # files (#3287). Fail while loading the concepts, after migrate has
+        # written to the new database.
+        with patch("coding_systems.bnf.import_data.Concept") as concept:
+            concept.objects.using.side_effect = Exception("expected exception")
+            with pytest.raises(Exception, match="expected exception"):
+                import_data(
+                    self.import_data_path,
+                    release_name="release wal",
+                    valid_from=date(2022, 10, 1),
+                    import_ref="Ref",
+                )
+
+        assert list(self.expected_db_path.parent.glob("bnf_release-wal_*")) == []
