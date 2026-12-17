@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import date
 from unittest.mock import patch
 
@@ -6,7 +7,7 @@ from django.conf import settings
 
 from coding_systems.base.tests.dynamic_db_classes import DynamicDatabaseTestCase
 from coding_systems.conftest import mock_migrate_coding_system
-from coding_systems.snomedct.import_data import import_data
+from coding_systems.snomedct.import_data import import_data, import_release
 from coding_systems.snomedct.models import Concept
 from coding_systems.versioning.models import CodingSystemRelease
 
@@ -63,3 +64,43 @@ class TestImportData(DynamicDatabaseTestCase):
             "312421000119107",
             "15636001000119108",
         }
+
+
+class TestImportDataError(DynamicDatabaseTestCase):
+    db_aliases = [
+        "snomedct_failed_20230101",
+    ]
+    import_data_path = MOCK_SNOMEDCT_IMPORT_DATA_PATH
+
+    @pytest.mark.usefixtures("setup_coding_systems")
+    def test_import_error_closes_the_sqlite_connection(self):
+        cs_release_count = CodingSystemRelease.objects.count()
+        opened = []
+        real_connect = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            opened.append(real_connect(*args, **kwargs))
+            return opened[-1]
+
+        with (
+            patch(
+                "coding_systems.base.import_data_utils.call_command",
+                mock_migrate_coding_system,
+            ),
+            patch("coding_systems.snomedct.import_data.sqlite3.connect", connect),
+            patch(
+                "coding_systems.snomedct.import_data.import_models",
+                side_effect=Exception("expected exception"),
+            ),
+        ):
+            with pytest.raises(Exception, match="expected exception"):
+                import_release(
+                    self.import_data_path / "uk_sct2cl_2.0.0_20230101000001Z.zip",
+                    release_name="failed",
+                    valid_from=date(2023, 1, 1),
+                )
+
+        assert CodingSystemRelease.objects.count() == cs_release_count
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")

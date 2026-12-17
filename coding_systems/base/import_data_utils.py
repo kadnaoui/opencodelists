@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management import call_command
-from django.db import transaction
+from django.db import connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 from tqdm import tqdm
@@ -69,16 +69,19 @@ class CodingSystemImporter:
             return self.cs_release.database_alias
         except Exception:
             # if anything went wrong during the setup, ensure that any paths have been reset
+            self.close_database_connection()
             if self.backup_path is not None:
                 shutil.copy(self.backup_path, self.new_db_path)
                 self.backup_path.unlink()
             elif self.new_db_path is not None and self.new_db_path.exists():
                 self.new_db_path.unlink()
+            self.remove_sqlite_temporary_files()
             raise
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
         if exc_value:
             # If anything went wrong, revert to the initial state
+            self.close_database_connection()
             if self.backup_path is not None:
                 # there was an existing database (i.e. this import was a forced-overwrite of an
                 # existing one).  Revert the database to the backup, and leave the CodingSystemRelease
@@ -90,6 +93,7 @@ class CodingSystemImporter:
                 # if there was no existing db, remove the failed new db file and delete the CodingSystemRelease
                 self.cs_release.delete()
                 self.new_db_path.unlink()
+            self.remove_sqlite_temporary_files()
             # raise the exception
             return False
         # Finally, if all went well, update the coding system release fields
@@ -107,6 +111,27 @@ class CodingSystemImporter:
             update_codelist_version_compatibility(
                 self.coding_system, self.cs_release.database_alias
             )
+
+    def close_database_connection(self):
+        """
+        Close the connection to the new database, if one was opened.
+
+        The databases use SQLite's WAL mode, so an open connection keeps `-wal` and
+        `-shm` files beside the database file. Closing it writes the WAL into the
+        database file and lets SQLite remove those files, so they aren't left behind
+        when the database is deleted, or applied to a backup restored in its place.
+        """
+        if self.cs_release is not None:
+            connections[self.cs_release.database_alias].close()
+
+    def remove_sqlite_temporary_files(self):
+        """
+        Remove any `-wal` and `-shm` files left beside the new database file, for
+        example by a connection the import opened itself and did not close.
+        """
+        if self.new_db_path is not None:
+            for suffix in ["-wal", "-shm"]:
+                Path(f"{self.new_db_path}{suffix}").unlink(missing_ok=True)
 
     @transaction.atomic
     def setup_new_import_database(self):

@@ -1,6 +1,7 @@
 import csv
 import datetime
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -58,13 +59,14 @@ def import_release(
             ]
 
             connection_params = connections[database_alias].get_connection_params()
-            connection = sqlite3.connect(**connection_params)
-            for release_subdir_pattern in release_subdir_patterns:
-                release_subdirs = list(release_dir.glob(release_subdir_pattern))
-                assert len(release_subdirs) == 1
-                import_models(release_subdirs[0], connection)
-            connection.commit()
-            connection.close
+            # closed even when the import fails, so it doesn't keep the database's
+            # -wal and -shm files open after CodingSystemImporter removes the database
+            with closing(sqlite3.connect(**connection_params)) as connection:
+                for release_subdir_pattern in release_subdir_patterns:
+                    release_subdirs = list(release_dir.glob(release_subdir_pattern))
+                    assert len(release_subdirs) == 1
+                    import_models(release_subdirs[0], connection)
+                connection.commit()
 
 
 def load_records(release_subdir, filename_part):

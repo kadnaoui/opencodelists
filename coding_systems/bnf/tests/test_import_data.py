@@ -456,3 +456,28 @@ class TestImportMigrationError(BNFDynamicDatabaseTestCaseWithTmpPath):
         assert CodingSystemRelease.objects.count() == cs_release_count
         # New db path has been removed.
         assert not self.expected_db_path.exists()
+
+
+class TestImportDataError(BNFDynamicDatabaseTestCaseWithTmpPath):
+    db_aliases = [
+        "bnf_data-error_20221001",
+    ]
+    coding_system_subpath_name = "bnf"
+
+    @pytest.mark.usefixtures("setup_coding_systems")
+    def test_import_error_after_writing_data_leaves_no_files(self):
+        # Fail once the first concept type has been written to the new db, so its
+        # connection is open in WAL mode, with -wal and -shm files beside the db file.
+        with patch(
+            "coding_systems.bnf.import_data.logger.info",
+            side_effect=[None, Exception("expected exception")],
+        ):
+            with pytest.raises(Exception, match="expected exception"):
+                import_data(
+                    self.import_data_path,
+                    release_name="data error",
+                    valid_from=date(2022, 10, 1),
+                    import_ref="Ref",
+                )
+
+        assert list(self.expected_db_path.parent.glob(f"{self.db_aliases[0]}.*")) == []
